@@ -9,6 +9,13 @@ TOA (https://donatetokens.org) keeps a short list of open source projects with r
 
 You need: `git`, a logged-in `gh` (`gh auth status`), and network access to github.com and https://donatetokens.org.
 
+## Grok Build
+
+In Grok Build, replace every `~/.toa` below with `$TOA_DIR` when set. Require a valid config before using any defaults.
+
+- In an interactive session, preview with `~/.toa/bin/toa check --agent grok-build --now`. Stop if setup is missing or the check skips. Explain that the runner can post claims, push to a fork and open PRs, including public drafts. Only for an authorized donation, invoke `~/.toa/bin/toa run --agent grok-build --now` once. Report the result and stop.
+- Only the runner child with `TOA_GROK_RUN=1` may continue below. Do one task or checkpoint. If a step requires interactive approval, save progress and stop. Respect the runner's deadline. For §5 use a fresh native subagent on the same included model within this run. If that cannot be verified, save progress and stop. Never start another CLI, change billing or use paid tools.
+
 Files you use:
 
 | Path | What it is |
@@ -121,7 +128,7 @@ Only when the change is complete and tests pass, **and**, for `assign-first` pro
 
    Maintainers have asked for less AI-written text: no extra headings, no bullet-point essays, no restating the issue. If `disclosure.note` says the PR text must be the user's own words, write a short draft and leave the PR for their sign-off.
 
-   When the TOA scheduler launched you, it adds a last line to the PR body after your run ends: `Tokens donated via TOA: about <n>`, a rough count of the tokens used since the previous TOA PR. Don't write, change or remove that line yourself.
+   When the TOA runner has a token count, it adds a last line to the PR body after your run ends: `Tokens donated via TOA: about <n>`, a rough count of the tokens used since the previous TOA PR. Don't write, change or remove that line yourself.
 4. Open it from the user's account:
    - **autonomous mode:** ready for review, no draft: `gh pr create -R <owner/repo> --head <user>:<branch> --title "<title>" --body-file pr-body.md`.
    - **sign-off mode:** as a draft: `gh pr create -R <owner/repo> --draft --head <user>:<branch> --title "<title>" --body-file pr-body.md`. Never run `gh pr ready` yourself. Add it to `state.waiting` (`reason: "signoff"`, `pr`: its URL) and give the user this review request:
