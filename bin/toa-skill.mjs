@@ -8,12 +8,13 @@ import { detectAgents, agentById, which } from '../lib/agents.mjs';
 import { loadConfig, saveConfig, hasConfig, defaultConfig, agentConfig, loadState, toaDir, configPath, DEFAULT_HOST, WINDOWS } from '../lib/config.mjs';
 import { planInstall, applyInstall, uninstallSteps, planStatusline, applyStatusline } from '../lib/install.mjs';
 import { planSchedule, applySchedule, removeSchedule } from '../lib/schedule.mjs';
+import { grokUsage } from '../lib/grok.mjs';
 import { checkAll } from '../lib/check.mjs';
 import { runDue } from '../lib/run.mjs';
 import { recordClaudeStatusline } from '../lib/usage.mjs';
 import { fmtTokens } from '../lib/tokens.mjs';
 import { fetchProjects, rankProjects, candidateIssues } from '../lib/projects.mjs';
-import { rmSync, existsSync } from 'node:fs';
+import { rmSync, lstatSync } from 'node:fs';
 
 const PKG = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
 const argv = process.argv.slice(2);
@@ -38,6 +39,7 @@ Usage: toa [command] [--dry-run]     (or npx toa-skill [command], or ~/.toa/bin/
   install          Install the skill without prompts (--agents claude-code,codex | --all-detected) [--copy]
   check            Is any subscription inside its window with usage left? (--json)
   run              Launch due agents headless until usage is spent or nothing is left (--dry-run, --agent <name>)
+  run --agent grok-build --now    Request one manual donation outside the window (also supports check)
   status           Config, task in progress, last runs
   history          Pull requests you've opened through TOA and the tokens donated (--json)
   pick             Suggest a project and open issues for your preferences (--json)
@@ -69,7 +71,7 @@ async function setup() {
 
   console.log('');
   p.intro(` TOA · Tokens of Appreciation ${dry ? '(dry run: nothing is written)' : ''}`);
-  p.note('Your AI plan resets every week. TOA spends whatever is left, right before the reset,\non open source projects curated for social impact. By default the agent works on its own:\nit claims issues and opens ready-for-review PRs from your GitHub account, with an AI\ndisclosure, after a separate self-review. You can opt out below. No account, no tracking.', 'Welcome');
+  p.note('TOA can use spare plan usage shortly before the reset or on request,\non open source projects curated for social impact. By default the agent works on its own:\nit claims issues and opens ready-for-review PRs from your GitHub account, with an AI\ndisclosure, after a separate self-review. You can opt out below. No account, no tracking.', 'Welcome');
 
   const s = p.spinner();
   s.start('Looking for agent tools');
@@ -103,17 +105,36 @@ async function setup() {
   cfg.pick = cancel(await p.select({ message: 'Choosing the project and issue:', options: [{ value: 'auto', label: 'Let the agent pick', hint: 'best for scheduled runs' }, { value: 'ask', label: 'Ask me first', hint: 'in interactive sessions' }], initialValue: cfg.pick }));
 
 
-  const win = cancel(await p.select({ message: 'Start spending how long before your weekly reset?', initialValue: WINDOWS.includes(cfg.window_hours) ? cfg.window_hours : 'custom',
-    options: [...WINDOWS.map((h) => ({ value: h, label: `${h} hour${h > 1 ? 's' : ''}`, hint: h === 24 ? 'recommended: most room to finish work' : undefined })), { value: 'custom', label: 'Custom' }] }));
-  cfg.window_hours = win === 'custom' ? Number(cancel(await p.text({ message: 'Hours before reset:', initialValue: String(cfg.window_hours || 24), validate: (v) => (Number(v) > 0 && Number(v) <= 168 ? undefined : '1 to 168') }))) : win;
+  const runnable = chosen.map(agentById).filter((a) => a.headless && a.id !== 'grok-build');
+  if (runnable.length) {
+    const win = cancel(await p.select({ message: 'Start spending how long before your reset?', initialValue: WINDOWS.includes(cfg.window_hours) ? cfg.window_hours : 'custom',
+      options: [...WINDOWS.map((h) => ({ value: h, label: `${h} hour${h > 1 ? 's' : ''}`, hint: h === 24 ? 'recommended: most room to finish work' : undefined })), { value: 'custom', label: 'Custom' }] }));
+    cfg.window_hours = win === 'custom' ? Number(cancel(await p.text({ message: 'Hours before reset:', initialValue: String(cfg.window_hours || 24), validate: (v) => (Number(v) > 0 && Number(v) <= 168 ? undefined : '1 to 168') }))) : win;
+  }
 
   // Subscriptions: one per headless-capable tool; usage source per tool.
-  const runnable = chosen.map(agentById).filter((a) => a.headless);
-  const prev = new Map((cfg.agents || []).map((a) => [a.name, a]));
-  cfg.agents = chosen.map((id) => prev.get(id) || agentConfig(id, { run: !!agentById(id).headless }));
+  cfg.agents = chosen.flatMap((id) => {
+    const existing = (cfg.agents || []).filter((a) => a.agent === id);
+    return existing.length ? existing : [agentConfig(id, { run: !!agentById(id).headless && id !== 'grok-build' })];
+  });
   for (const a of cfg.agents) {
     const def = agentById(a.agent);
     if (!def.headless) continue;
+    if (def.id === 'grok-build') {
+      a.run = false;
+      delete a.account;
+      if (process.env.GROK_HOME?.trim() && !a.env?.GROK_HOME)
+        a.env = { ...a.env, GROK_HOME: process.env.GROK_HOME.trim() };
+      if (done.some((d) => d.agent === def.id && d.skipped)) {
+        p.log.warn('Resolve the existing Grok skill before enabling donations.');
+        continue;
+      }
+      const usage = await grokUsage(a);
+      if (!usage.account) { p.log.warn(usage.note); continue; }
+      const confirm = cancel(await p.confirm({ message: `Enable manual Grok Build donations on this account? (${usage.weekly.used}% used, resets ${fmtTime(usage.weekly.resetAt)})`, initialValue: false }));
+      if (confirm) a.account = usage.account;
+      continue;
+    }
     if (def.usage === 'claude') {
       const hook = cancel(await p.confirm({ message: `${def.name}: record your plan usage from Claude Code's status line? (adds a wrapper; your current status line keeps working)`, initialValue: true }));
       if (hook) { const plan = applyStatusline(planStatusline(a.name, a.env), { dryRun: dry }); p.log.info(plan.already ? 'Status line hook already set.' : `${dry ? 'Would update' : 'Updated'} ${plan.path}${plan.previous ? ' (chained to your existing status line)' : ''}`); }
@@ -146,8 +167,9 @@ async function setup() {
   const gh = ghStatus();
   (gh.ok ? p.log.success : p.log.warn)(gh.msg);
 
-  const lines = [`Skill: ${toaDir()}/skill  →  ${chosen.length} tool(s)`, `Config: ${configPath()}`, `Window: ${cfg.window_hours}h before each weekly reset`,
-    `Causes: ${cfg.causes.length ? cfg.causes.join(', ') : 'any'}`, '', 'Try it now in your agent:  "Use the TOA skill to pick a project and start"', 'See what will run:          npx toa-skill check'];
+  const lines = [`Skill: ${toaDir()}/skill  →  ${chosen.length} tool(s)`, `Config: ${configPath()}`, ...(runnable.length ? [`Window: ${cfg.window_hours}h before each weekly reset`] : []),
+    `Causes: ${cfg.causes.length ? cfg.causes.join(', ') : 'any'}`, '', 'Try it now in your agent:  "Use the TOA skill to pick a project and start"', 'See what will run:          npx toa-skill check',
+    ...(cfg.agents.some((a) => a.agent === 'grok-build' && a.account) ? ['Preview Grok Build:         npx toa-skill check --agent grok-build --now'] : [])];
   p.note(lines.join('\n'), dry ? 'Dry run summary' : 'All set');
   p.outro(`Thanks for donating your tokens. ${cfg.host}`);
 }
@@ -169,22 +191,44 @@ async function main() {
   if (cmd === 'install') {
     const ids = flags['all-detected'] ? detectAgents().filter((a) => a.installed).map((a) => a.id) : String(flagVal('agents') || '').split(',').filter(Boolean);
     if (!ids.length) { console.error('Pass --agents claude-code,codex or --all-detected'); process.exit(2); }
-    const done = applyInstall(planInstall(ids, { copy: !!flags.copy, host: host || loadConfig().host }), { dryRun: dry });
-    if (!dry && !hasConfig()) { const c = defaultConfig(); if (host) c.host = host; c.agents = ids.map((id) => agentConfig(id, { run: !!agentById(id).headless })); saveConfig(c); }
+    const fresh = !hasConfig(), c = loadConfig();
+    const done = applyInstall(planInstall(ids, { copy: !!flags.copy, host: host || c.host }), { dryRun: dry });
+    if (!dry) {
+      if (host && fresh) c.host = host;
+      const count = c.agents.length;
+      for (const id of ids) {
+        const def = agentById(id);
+        if (!def || c.agents.some((a) => a.agent === id) || done.some((d) => d.agent === id && d.skipped)) continue;
+        // Track shared installs for uninstall without enrolling a new worker in an existing schedule.
+        c.agents.push(agentConfig(id, { run: fresh && !!def.headless && id !== 'grok-build' }));
+      }
+      if (fresh || c.agents.length !== count) saveConfig(c);
+    }
     if (json) return out(done);
+    if (ids.includes('grok-build')) console.log('New Grok installs stay inactive. Run TOA setup to confirm your Grok account.');
     for (const d of done) console.log(`${dry ? '[dry-run] ' : ''}${d.op.padEnd(6)} ${d.what.padEnd(26)} ${d.to}${d.skipped ? `  (skipped: ${d.skipped})` : ''}`);
     return;
   }
 
+  const only = typeof flagVal('agent') === 'string' ? flagVal('agent') : null;
+  if (['check', 'run'].includes(cmd) && flags.agent !== undefined && !only) throw new Error('Specify an agent name');
+  if (flags.now !== undefined && flags.now !== true) throw new Error('Use --now without a value');
+  const manual = flags.now === true;
+  if (manual && (!only || flags.scheduled || !['check', 'run'].includes(cmd) || pos.length !== 1)) throw new Error('Use --now only with --agent grok-build outside a scheduled run');
   if (cmd === 'check') {
-    const res = await checkAll(loadConfig(), loadState());
+    const res = await checkAll(loadConfig(), loadState(process.env, manual), { only, manual });
     if (json) return out(res);
     if (!res.length) console.log('No subscriptions configured to run. Run `npx toa-skill` to set up.');
     for (const r of res) console.log(`${r.run ? '▶' : '·'} ${r.name.padEnd(14)} ${r.reason}${r.usage?.source ? `  [usage: ${r.usage.source}${r.usage.weekly?.resetAt ? `, resets ${fmtTime(r.usage.weekly.resetAt)}` : ''}]` : ''}`);
     return;
   }
 
-  if (cmd === 'run') { await runDue({ dryRun: dry, only: typeof flagVal('agent') === 'string' ? flagVal('agent') : null }); return; }
+  if (cmd === 'run') {
+    const results = await runDue({ dryRun: dry, only, manual });
+    if (manual && !results.some((r) => ['manual task finished', 'nothing to do', 'dry-run'].includes(r.stop)))
+      process.exitCode = 1;
+    return;
+  }
 
   if (cmd === 'status') {
     const cfg = loadConfig(), st = loadState();
@@ -203,7 +247,7 @@ async function main() {
     if (json) return out({ prs, tokens: { total, since_last_pr: pending } });
     if (!prs.length) console.log('No pull requests through TOA yet.');
     for (const e of prs) console.log(`${String(e.at || e.since || '').slice(0, 10).padEnd(11)}${(e.project || e.repo || '').padEnd(26)}${e.reason === 'signoff' ? 'draft, waiting for you  ' : ''}${e.pr}${e.tokens ? `  ~${fmtTokens(e.tokens)} tokens` : ''}`);
-    console.log(`\nTokens donated by scheduled runs: ${total ? `about ${fmtTokens(total)}` : 'none counted yet'}${pending ? ` (${fmtTokens(pending)} since your last PR)` : ''}. Only Claude Code and Codex report usage.`);
+    console.log(`\nTokens counted by the runner: ${total ? `about ${fmtTokens(total)}` : 'none counted yet'}${pending ? ` (${fmtTokens(pending)} since your last PR)` : ''}. Counts are available for Claude Code, Codex and complete Grok Build runs.`);
     return;
   }
 
@@ -250,7 +294,7 @@ async function main() {
   if (cmd === 'uninstall') {
     const cfg = loadConfig();
     const ids = cfg.agents.length ? cfg.agents.map((a) => a.agent) : detectAgents().map((a) => a.id);
-    for (const s of uninstallSteps(ids)) if (existsSync(s.to)) { console.log(`${dry ? '[dry-run] ' : ''}remove ${s.to}`); if (!dry) rmSync(s.to, { recursive: true, force: true }); }
+    for (const s of uninstallSteps(ids)) if (lstatSync(s.to, { throwIfNoEntry: false })) { console.log(`${dry ? '[dry-run] ' : ''}remove ${s.to}`); if (!dry) rmSync(s.to, { recursive: true, force: true }); }
     removeSchedule({ dryRun: dry });
     if (flags.purge && !dry) rmSync(toaDir(), { recursive: true, force: true });
     console.log(`${dry ? '[dry-run] would remove' : 'Removed'} the scheduled job${flags.purge ? ' and ~/.toa' : ''}. If you added the Claude status line hook, restore settings.json from settings.json.toa-backup.`);

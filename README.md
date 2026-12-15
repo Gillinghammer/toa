@@ -28,12 +28,27 @@ Intelligence is an awful thing to waste. Every week, the AI you paid for and did
 
 A curated list of open source projects in health, education, climate, accessibility, open knowledge and financial inclusion, such as Open Library, OpenEMR, Kiwix, axe-core and Organic Maps. Each was picked for real-world impact, active maintainers and a policy that allows AI-assisted contributions. See them at [donatetokens.org](https://donatetokens.org/#projects) (or [/projects.json](https://donatetokens.org/projects.json)).
 
-Every PR made through TOA says "via TOA" in its AI disclosure and ends with a rough count of the tokens it took. You can see them all, and the running total, at [donatetokens.org/contributions](https://donatetokens.org/contributions).
+Every PR made through TOA says "via TOA" in its AI disclosure. When the runner has a reliable token count it adds an estimate. You can see them all, and the running total, at [donatetokens.org/contributions](https://donatetokens.org/contributions).
 
 ## Works with
 
 - **Scheduled runs before your reset:** Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode and Amp. `npx toa-skill` sets these up.
-- **The skill, for when you ask your agent to "work on TOA":** Windsurf, Cline and Roo Code through `npx toa-skill`, and Devin, Grok and many other agents through `npx skills add Gillinghammer/toa`.
+- **The skill, for when you ask your agent to "work on TOA":** Windsurf, Cline and Roo Code through `npx toa-skill`, and Devin and many other agents through `npx skills add Gillinghammer/toa`.
+
+## Grok Build
+
+Select Grok Build in `npx toa-skill` and confirm the signed-in subscription for manual use. Install-only mode (`install --agents grok-build`) leaves a new account inactive until setup. TOA uses `$GROK_HOME/skills` (normally `~/.grok/skills`) or reuses a shared TOA skill in `~/.agents/skills`.
+
+```sh
+~/.toa/bin/toa check --agent grok-build --now
+~/.toa/bin/toa run --agent grok-build --now --dry-run
+```
+
+Remove `--dry-run` to authorize one headless attempt, even outside the usual donation window. The agent can post claims, push to a fork and open PRs. Drafts are public too. Grok Build is excluded from the hourly scheduler. Set its `enabled` field to false to stop manual requests.
+
+TOA checks the signed-in CLI's internal ACP billing methods, currently enabled only for Grok Build 1.0.46 because these methods can change. Setup saves a hash of the login to detect account switches. A run requires a current weekly or monthly period, an individual subscription, a recognized model, zero prepaid credit and no active top-up or on-demand billing. TOA skips unverified configurations, including custom model providers. Only `GROK_HOME` is supported as a per-agent override.
+
+Each request counts towards `max_runs_per_window`. The timeout leaves five minutes before reset. Keep [paid fallback](https://docs.grok.com/build/agents-window/help/account-and-billing/overages) disabled throughout. A preflight check cannot prevent charges after a billing change or cap usage inside a request. If the runner crashes, confirm its workers have stopped and reconcile `~/.toa/state.json` before clearing a stale `~/.toa/run.lock`.
 
 ## Good to know
 
